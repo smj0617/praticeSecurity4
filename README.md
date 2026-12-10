@@ -1164,3 +1164,172 @@ jjwt의 `Jwts.parser().verifyWith(키).build().parseSignedClaims(토큰)`이 1�
 **결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
 
 ![010 변경점](docs/images/010-diff.png)
+
+## 커밋 011: 토큰에서 내용 꺼내기, `Ut.jwt.payload`·`AuthTokenService.payload` (71~72강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/standard/util/Ut.java` | `Ut.jwt.payload(secret, jwtStr)` 추가: 검증을 통과하면 내용을 `Map`으로, 아니면 `null`. `LinkedHashMap` import 추가 |
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | 시크릿·만료 기간을 필드로 뺌, `payload(accessToken)` 추가: 액세스 토큰에서 `id`, `username`만 꺼냄 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `t3`: `Ut.jwt.payload`로 꺼낸 내용 비교. `t4`: `authTokenService.payload`로 꺼낸 `id`, `username`이 회원과 같은지 비교 |
+
+참고 코드는 71강(`Ut.jwt.payload`)과 72강(`AuthTokenService.payload`)을 나눴는데, 둘 다 "토큰에서 내용 꺼내기"를 층만 달리 만드는 일이라 하나로 합쳤습니다.
+
+### 두 층으로 나누는 이유
+
+```
+AuthTokenService.payload(accessToken)   ← 우리 서비스의 규칙: 액세스 토큰에는 id, username이 있다
+        ↓
+Ut.jwt.payload(secret, jwtStr)          ← 일반 도구: 어떤 JWT든 검증하고 내용 전체를 Map으로
+        ↓
+jjwt
+```
+
+- `Ut.jwt.payload`는 시크릿을 받아 **아무 JWT나** 해석하는 일반 도구입니다. 무엇이 들어 있는지는 모릅니다.
+- `AuthTokenService.payload`는 **우리 액세스 토큰**만 다룹니다. 시크릿을 스스로 알고, 필요한 `id`, `username`만 골라 타입을 맞춰 돌려줍니다. 앞으로 `Rq` 같은 곳은 이 메서드만 부르면 됩니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 011 커밋 시점의 파일 기준입니다.
+
+**`Ut.java`**
+
+```java
+11  import java.util.LinkedHashMap;
+...
+55          public static Map<String, Object> payload(String secret, String jwtStr) {
+56              SecretKey secretKey = Keys.hmacShaKeyFor(secret.getBytes());
+57
+58              try {
+59                  return new LinkedHashMap<>(
+60                          Jwts.parser()
+61                                  .verifyWith(secretKey)
+62                                  .build()
+63                                  .parseSignedClaims(jwtStr)
+64                                  .getPayload()
+65                  );
+66              } catch (Exception e) {
+67                  return null;
+68              }
+69          }
+```
+
+- **[11]** `LinkedHashMap` import입니다. 한 줄이 생겨 아래 줄 번호가 1씩 밀렸습니다.
+- **[55]** 시크릿과 토큰을 받아 내용을 `Map<String, Object>`로 돌려줍니다. 값의 타입이 제각각(숫자, 문자열 등)이라 `Object`입니다.
+- **[56]** `toString`·`isValid`와 같은 방법으로 키를 만듭니다.
+- **[60~63]** `isValid`([43~46])와 같은 검증입니다. 위조·만료·형식 오류면 예외가 납니다.
+- **[64]** 통과하면 `getPayload()`로 내용(`Claims`)을 꺼냅니다.
+- **[59]** jjwt 전용 `Claims` 대신 보통의 `LinkedHashMap`으로 복사해 돌려줍니다. 부르는 쪽이 jjwt를 몰라도 되게 하려는 것입니다(010의 테스트 `t2` [76]과 같은 방법).
+- **[66~67]** 검증에 실패하면 `null`입니다. "내용을 믿을 수 없음"을 `null`로 알립니다.
+
+**`AuthTokenService.java`**
+
+전 (010):
+
+```java
+10  public class AuthTokenService {
+11      public String genAccessToken(Member member) {
+...
+15          return Ut.jwt.toString(
+16                  "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890",
+17                  60 * 60 * 24 * 365,
+18                  Map.of("id", id, "username", username)
+19          );
+```
+
+후 (011):
+
+```java
+10  public class AuthTokenService {
+11      private final int expireSeconds = 60 * 60 * 24 * 365;
+12      private final String secret = "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890";
+13
+14      public String genAccessToken(Member member) {
+...
+18          return Ut.jwt.toString(
+19                  secret,
+20                  expireSeconds,
+21                  Map.of("id", id, "username", username)
+22          );
+23      }
+24
+25      public Map<String, Object> payload(String accessToken) {
+26          Map<String, Object> parsedPayload = Ut.jwt.payload(secret, accessToken);
+27
+28          if (parsedPayload == null) return null;
+29
+30          int id = (int) parsedPayload.get("id");
+31          String username = (String) parsedPayload.get("username");
+32
+33          return Map.of("id", id, "username", username);
+34      }
+```
+
+- **[11~12]** 만료 기간과 시크릿을 필드로 뺐습니다. 만들기(`genAccessToken`)와 꺼내기(`payload`)가 **같은 시크릿**을 써야 하므로 한 곳에 둡니다. 그래서 `genAccessToken`이 [11] → [14]로 밀렸습니다.
+- **[19~20]** 전: 문자열과 숫자를 직접 적음([16~17]) → 후: 필드 `secret`, `expireSeconds`. 값은 같습니다.
+- **[25]** 액세스 토큰을 받아 `id`, `username`이 든 `Map`을 돌려줍니다.
+- **[26]** `Ut.jwt.payload`로 검증하고 내용 전체를 꺼냅니다.
+- **[28]** 검증에 실패했으면(`null`) 그대로 `null`을 돌려줍니다. 아래 [30]에서 `null.get(...)`으로 터지지 않게 막습니다.
+- **[30]** `id`를 `int`로 꺼냅니다. JSON에는 `int`/`long` 구분이 없어서, Jackson은 읽을 때 **들어가는 가장 작은 타입**(`Integer`)을 고릅니다. 만들 때 `long`으로 넣었어도 꺼내면 `Integer`라서 `(int)` 캐스팅이 됩니다. `BaseEntity.id`도 `int`라 맞습니다.
+- **[31]** `username`은 문자열로 꺼냅니다.
+- **[33]** `iat`, `exp` 같은 JWT 관리용 값은 버리고 우리가 쓰는 두 값만 돌려줍니다.
+
+**`AuthTokenServiceTest.java`**
+
+```java
+ 83      @DisplayName("Ut.jwt.toString 를 통해서 JWT 생성, {name=\"Paul\", age=23}, 그리고 jwt 유효성 체크, 그리고 payload 추출")
+ 84      void t3() {
+ 85          Map<String, Object> payload = Map.of("name", "Paul", "age", 23);
+ 86
+ 87          String jwt = Ut.jwt.toString(
+ 88                  secret,
+ 89                  expireSeconds,
+ 90                  payload
+ 91          );
+...
+100          Map<String, Object> parsedPayload = Ut.jwt.payload(secret, jwt);
+101
+102          assertThat(parsedPayload).containsAllEntriesOf(payload);
+103      }
+...
+106      @DisplayName("authTokenService.genAccessToken(member); authTokenService.payload(accessToken);")
+...
+116          Map<String, Object> parsedPayload = authTokenService.payload(accessToken);
+117
+118          assertThat(parsedPayload)
+119                  .containsAllEntriesOf(
+120                          Map.of(
+121                                  "id", memberUser1.getId(),
+122                                  "username", memberUser1.getUsername()
+123                          )
+124                  );
+```
+
+`t3`
+
+- **[83]** 이름 끝에 "그리고 payload 추출"을 붙였습니다.
+- **[85]** 넣을 내용을 `payload` 변수로 뺐습니다. 나중에 비교하는 데 씁니다. 한 줄과 빈 줄이 생겨 아래가 2줄 밀렸습니다.
+- **[90]** 전: `Map.of("name", "Paul", "age", 23)` → 후: `payload`. 같은 값입니다.
+- **[100~102]** `Ut.jwt.payload`로 꺼낸 내용에 `name`, `age`가 그대로 있는지 확인합니다. `iat`, `exp`도 있으므로 `containsAllEntriesOf`로 비교합니다.
+
+`t4`
+
+- **[106]** 이름에 `authTokenService.payload(accessToken);`을 붙였습니다.
+- **[116]** `user1`의 액세스 토큰에서 내용을 꺼냅니다.
+- **[118~124]** 꺼낸 `id`, `username`이 실제 회원의 값(3, `user1`)과 같은지 확인합니다. **만들기 → 꺼내기** 한 바퀴가 맞는지 보는 테스트입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개, `t3`, `t4`가 꺼내기까지 하도록 바뀜).
+
+**직접 확인** (임시 테스트로 확인하고 커밋 전에 지웠습니다)
+
+| 확인 | 결과 |
+|---|---|
+| `id`를 `3L`(`Long`)로 넣고 `Ut.jwt.payload`로 꺼냄 | `{username=user1, id=3, iat=…, exp=…}`, `id`의 타입은 `Integer` |
+| 다른 키로 `Ut.jwt.payload` | `null` |
+| `"abc"`로 `Ut.jwt.payload` | `null` |
+
+**결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
+
+![011 변경점](docs/images/011-diff.png)
