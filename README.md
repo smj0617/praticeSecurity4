@@ -1437,3 +1437,161 @@ jjwt
 **결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
 
 ![012 변경점](docs/images/012-diff.png)
+
+## 커밋 013: 로그인 시 액세스 토큰도 발급(응답 + 쿠키), 로그아웃 시 삭제 (74강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | 로그인 응답에 `accessToken` 필드 추가, `accessToken` 쿠키 설정. 로그아웃에서 `accessToken` 쿠키도 삭제 |
+| `src/main/java/com/back/domain/member/member/service/MemberService.java` | `AuthTokenService`를 주입받고 `genAccessToken(member)` 추가 |
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | `genAccessToken`, `payload`의 `public` 제거 (같은 패키지에서만 사용) |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | 로그인(`t2`): 응답의 `accessToken`과 `accessToken` 쿠키 확인. 로그아웃(`t5`): `accessToken` 삭제 쿠키 확인 |
+
+참고 코드는 74강을 테스트 커밋과 구현 커밋으로 나눴는데, 하나로 합쳤습니다. 참고 코드 테스트에서 `accessToken` 쿠키 블록이 `apiKeyCookie.isHttpOnly()`를 검사하는 실수가 있어서 `accessTokenCookie.isHttpOnly()`로 바로잡았습니다.
+
+### 무엇이 달라지나
+
+로그인하면 이제 **두 가지 토큰**을 받습니다.
+
+| 토큰 | 수명 | 서버 확인 방법 | 앞으로의 역할 |
+|---|---|---|---|
+| `apiKey` | 회원이 있는 동안 | DB 조회 | 리프레시 토큰 (액세스 토큰이 만료되면 새로 받는 데 씀) |
+| `accessToken` (JWT) | 20분 (012) | 서명 검증, DB 조회 없음 | 평소 요청 인증 |
+
+둘 다 응답 본문과 `HttpOnly` 쿠키로 줍니다. 본문은 Postman·앱처럼 쿠키를 안 쓰는 클라이언트용, 쿠키는 브라우저용입니다. **아직 인증(`Rq.getActor()`)은 `apiKey`로만 합니다.** 액세스 토큰으로 인증하는 것은 다음 단계입니다.
+
+### `AuthTokenService`는 `MemberService`만 쓰게
+
+65강 설계대로 컨트롤러는 `AuthTokenService`를 직접 모르고 `MemberService.genAccessToken`을 부릅니다. 이를 강제하려고 `AuthTokenService`의 두 메서드에서 `public`을 빼서 **같은 패키지**(`…member.service`)에서만 부를 수 있게 했습니다. 다른 패키지(컨트롤러)에서 부르면 컴파일 오류가 납니다. 테스트(`AuthTokenServiceTest`)도 같은 패키지라 계속 부를 수 있습니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 013 커밋 시점의 파일 기준입니다.
+
+**`ApiV1MemberController.java`**
+
+전 (012):
+
+```java
+73      public record MemberLoginResBody(
+74              MemberDto item,
+75              String apiKey
+76      ) {
+...
+90          rq.setCookie("apiKey", member.getApiKey());
+91
+92          return new RsData<>(
+...
+96                          new MemberDto(member),
+97                          member.getApiKey()
+98                  )
+...
+104          rq.deleteCookie("apiKey");
+```
+
+후 (013):
+
+```java
+ 73      public record MemberLoginResBody(
+ 74              MemberDto item,
+ 75              String apiKey,
+ 76              String accessToken
+ 77      ) {
+...
+ 91          String accessToken = memberService.genAccessToken(member);
+ 92
+ 93          rq.setCookie("apiKey", member.getApiKey());
+ 94          rq.setCookie("accessToken", accessToken);
+ 95
+ 96          return new RsData<>(
+ 97                  "200-1",
+ 98                  "%s님 환영합니다.".formatted(member.getName()),
+ 99                  new MemberLoginResBody(
+100                          new MemberDto(member),
+101                          member.getApiKey(),
+102                          accessToken
+103                  )
+104          );
+...
+109          rq.deleteCookie("apiKey");
+110          rq.deleteCookie("accessToken");
+```
+
+- **[75~76]** 로그인 응답 레코드에 `accessToken` 필드를 추가했습니다. `apiKey` 뒤에 쉼표가 붙었습니다. 응답 JSON의 `data`에 `"accessToken": "…"`이 생깁니다.
+- **[91]** 아이디·비밀번호 확인을 통과한 뒤 이 회원의 액세스 토큰을 만듭니다. 컨트롤러는 `AuthTokenService`가 아니라 `MemberService`에 부탁합니다.
+- **[93]** `apiKey` 쿠키(바뀌지 않음).
+- **[94]** `accessToken` 쿠키도 같은 `setCookie`로 만듭니다. 그래서 `Path=/`, `HttpOnly`가 똑같이 붙습니다(006에서 쿠키 만들기를 한 곳에 모은 덕분).
+- **[101~102]** 응답 본문에 `apiKey` 다음으로 `accessToken`을 넣습니다.
+- **[110]** 로그아웃에서 `accessToken` 쿠키도 지웁니다. 하나라도 남으면 브라우저가 계속 그 토큰을 보내게 됩니다.
+- 위에서 줄이 늘어 아래 줄 번호가 밀렸습니다(레코드 +1, 로그인 +3, 로그아웃 +1).
+
+**`MemberService.java`**
+
+```java
+13  public class MemberService {
+14      private final AuthTokenService authTokenService;
+15      private final MemberRepository memberRepository;
+...
+40      public String genAccessToken(Member member) {
+41          return authTokenService.genAccessToken(member);
+42      }
+```
+
+- **[14]** `AuthTokenService`를 주입받습니다. `@RequiredArgsConstructor`가 `final` 필드를 생성자 매개변수로 만들어 줍니다.
+- **[40~42]** 액세스 토큰 만들기를 `AuthTokenService`에 넘깁니다. 바깥(컨트롤러)에서 보면 "회원 서비스가 토큰을 만들어 준다"는 하나의 창구입니다.
+
+**`AuthTokenService.java`**
+
+```java
+18      String genAccessToken(Member member) {
+...
+29      Map<String, Object> payload(String accessToken) {
+```
+
+- **[18], [29]** 전에는 `public`이었습니다. 접근 제한자를 빼면 **패키지 전용**(package-private)이 되어 `com.back.domain.member.member.service` 안에서만 부를 수 있습니다.
+
+**`ApiV1MemberControllerTest.java`**
+
+```java
+ 96                  .andExpect(jsonPath("$.data.accessToken").isNotEmpty())
+...
+104                              Cookie accessTokenCookie = result.getResponse().getCookie("accessToken");
+105                              assertThat(accessTokenCookie.getValue()).isNotBlank();
+106                              assertThat(accessTokenCookie.getPath()).isEqualTo("/");
+107                              assertThat(accessTokenCookie.isHttpOnly()).isTrue();
+...
+190                      Cookie accessTokenCookie = result.getResponse().getCookie("accessToken");
+191                      assertThat(accessTokenCookie.getValue()).isEmpty();
+192                      assertThat(accessTokenCookie.getMaxAge()).isEqualTo(0);
+193                      assertThat(accessTokenCookie.getPath()).isEqualTo("/");
+194                      assertThat(accessTokenCookie.isHttpOnly()).isTrue();
+```
+
+- **[96]** 로그인(`t2`): 응답 `data.accessToken`이 비어 있지 않은지 봅니다. 값은 실행 시각에 따라 달라지므로 정확한 값은 비교하지 않습니다.
+- **[103~107]** 로그인: `accessToken` 쿠키가 있고, 값이 있고, `Path=/`, `HttpOnly`인지 봅니다. 앞에 빈 줄 하나가 있습니다.
+- **[189~194]** 로그아웃(`t5`): `accessToken` 삭제 쿠키(빈 값, `maxAge` 0, `Path=/`, `HttpOnly`)가 오는지 봅니다. `apiKey` 검사와 같은 모양입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개). 구현 전에 테스트만 먼저 돌려 보면 `로그인`은 [96]에서 `No value at JSON path "$.data.accessToken"`, `로그아웃`은 [191]에서 `accessTokenCookie`가 `null`이라 `NullPointerException`으로 실패했습니다.
+
+**직접 확인** (실제 응답 헤더)
+
+| | 전 (012) | 후 (013) |
+|---|---|---|
+| 로그인 | `Set-Cookie: apiKey=user1; Path=/; HttpOnly` | 위 + `Set-Cookie: accessToken=eyJhbGciOiJIUzUxMiJ9.…; Path=/; HttpOnly` |
+| 로그아웃 | `apiKey=; Expires=…1970…; Path=/; HttpOnly` | 위 + `accessToken=; Expires=…1970…; Path=/; HttpOnly` |
+
+**결과 화면**: Swagger UI에서 `user1`로 `POST /api/v1/members/login` 실행.
+
+| 전 (012) | 후 (013) |
+|---|---|
+| `data`: `item`, `apiKey` | `data`: `item`, `apiKey`, **`accessToken`** |
+
+전:
+
+![013 전](docs/images/013-login-before.png)
+
+후:
+
+![013 후](docs/images/013-login.png)
