@@ -797,3 +797,124 @@ eyJhbGciOiJIUzUxMiJ9.eyJhZ2UiOjIzLCJuYW1lIjoiUGF1bCIsImlhdCI6MTc5Njg4NDk5NiwiZXh
 **결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
 
 ![007 변경점](docs/images/007-diff.png)
+
+## 커밋 008: `Ut.jwt.toString`으로 JWT 생성 (66강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/standard/util/Ut.java` | 새 파일. `Ut.jwt.toString(secret, expireSeconds, body)` 한 줄로 JWT를 만드는 유틸 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | 키와 만료 기간을 필드(`secret`, `expireSeconds`)로 뺌, `Ut.jwt.toString` 테스트 `t3` 추가 |
+
+### 왜 유틸로 빼나
+
+007의 `t2`처럼 JWT를 만들려면 키 만들기, 날짜 계산, 빌더 호출까지 열 줄 넘게 써야 합니다. 토큰을 만드는 곳마다 이걸 반복하지 않도록 **"시크릿, 만료 초, 내용"만 주면 토큰을 돌려주는** 함수 하나로 감쌉니다.
+
+강의 설계(65강)대로 역할을 나눕니다.
+
+```
+MemberService → AuthTokenService → Ut.jwt → jjwt 라이브러리
+```
+
+- jjwt를 직접 아는 곳은 `Ut.jwt` 하나뿐입니다. 라이브러리 사용법이 바뀌어도 여기만 고치면 됩니다.
+- `Ut`는 스프링 빈이 아닌 **순수 자바 유틸**이라 `standard` 패키지에 둡니다. 우리 서비스(`domain`)나 스프링 설정(`global`)과 상관없이 어느 프로젝트에서도 쓸 수 있는 코드라는 뜻입니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 008 커밋 시점의 파일 기준입니다.
+
+**`Ut.java`** (새 파일)
+
+```java
+12  public class Ut {
+13      public static class jwt {
+14          public static String toString(String secret, int expireSeconds, Map<String, Object> body) {
+15              ClaimsBuilder claimsBuilder = Jwts.claims();
+16
+17              for (Map.Entry<String, Object> entry : body.entrySet()) {
+18                  claimsBuilder.add(entry.getKey(), entry.getValue());
+19              }
+20
+21              Claims claims = claimsBuilder.build();
+22
+23              Date issuedAt = new Date();
+24              Date expiration = new Date(issuedAt.getTime() + 1000L * expireSeconds);
+25
+26              Key secretKey = Keys.hmacShaKeyFor(secret.getBytes());
+27
+28              String jwt = Jwts.builder()
+29                      .claims(claims)
+30                      .issuedAt(issuedAt)
+31                      .expiration(expiration)
+32                      .signWith(secretKey)
+33                      .compact();
+34
+35              return jwt;
+36          }
+37      }
+38  }
+```
+
+- **[1]** 패키지 `com.back.standard.util`입니다. **[3~10]** jjwt의 `Claims`, `ClaimsBuilder`, `Jwts`, `Keys`와 `Key`, `Date`, `Map` import입니다.
+- **[12]** `Ut`: 여러 유틸을 모아 둘 바깥 클래스입니다.
+- **[13]** `public static class jwt`: JWT 관련 함수를 묶는 **정적 중첩 클래스**입니다. 그래서 `Ut.jwt.toString(...)`처럼 `분류.기능`으로 읽힙니다. 이름이 소문자인 것은 자바 관례와 다르지만, 클래스라기보다 **이름공간**처럼 쓰려는 의도입니다.
+- **[14]** 모두 `static`이라 객체 없이 부릅니다. 매개변수는 시크릿 키, 만료까지 **초**, 담을 내용(`Map`)입니다. 메서드 이름 `toString`은 `Object.toString()`과 매개변수가 달라 오버라이드가 아닌 **별개의 메서드**입니다. "내용을 JWT 문자열로 만든다"는 뜻입니다.
+- **[15]** `Jwts.claims()`: 클레임을 하나씩 쌓는 빌더를 만듭니다.
+- **[17~19]** `body`의 키·값을 하나씩 클레임에 넣습니다.
+- **[21]** 쌓은 클레임으로 `Claims` 객체를 완성합니다.
+- **[23~24]** 생성 시각은 지금, 만료 시각은 지금 + `expireSeconds`초입니다. `1000L`로 `long` 곱셈을 해서 큰 값도 넘치지 않게 합니다.
+- **[26]** 시크릿 문자열로 서명 키를 만듭니다. `getBytes()`에 문자셋을 안 주면 기본 문자셋을 쓰는데, 자바 18부터 기본이 UTF-8이라 `t2`의 `getBytes(StandardCharsets.UTF_8)`와 결과가 같습니다.
+- **[28~33]** 007의 `t2`와 같은 빌더 호출입니다. 다만 `claims`에 `Map` 대신 [21]의 `Claims`를 넘깁니다.
+- **[35]** `헤더.내용.서명` 문자열을 돌려줍니다.
+
+**`AuthTokenServiceTest.java`**
+
+```java
+ 3  import com.back.standard.util.Ut;
+...
+26      private final int expireSeconds = 60 * 60 * 24 * 365;
+27      private final String secret = "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890";
+...
+39          long expireMillis = 1000L * expireSeconds;
+40
+41          byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
+...
+60      @Test
+61      @DisplayName("Ut.jwt.toString 를 통해서 JWT 생성, {name=\"Paul\", age=23}")
+62      void t3() {
+63          String jwt = Ut.jwt.toString(
+64                  secret,
+65                  expireSeconds,
+66                  Map.of("name", "Paul", "age", 23)
+67          );
+68
+69          assertThat(jwt).isNotBlank();
+70
+71          System.out.println("jwt = " + jwt);
+72      }
+```
+
+- **[3]** `Ut` import입니다. 한 줄이 생겨 아래 줄 번호가 1씩 밀렸습니다.
+- **[26]** 만료 기간 1년을 **초 단위** 필드로 뺐습니다. `Ut.jwt.toString`이 초를 받기 때문입니다.
+- **[27]** 시크릿 키 문자열도 필드로 뺐습니다. `t2`와 `t3`가 같은 키를 씁니다.
+- **[39]** 전: `1000L * 60 * 60 * 24 * 365` → 후: `1000L * expireSeconds`. 값은 같습니다.
+- **[41]** 전: 키 문자열을 직접 적음 → 후: `secret.getBytes(StandardCharsets.UTF_8)`. 값은 같습니다.
+- **[62~67]** `t3`: `t2`와 같은 내용(`name`, `age`), 같은 키, 같은 기간으로 이번에는 `Ut.jwt.toString` **한 번의 호출**로 만듭니다.
+- **[69~71]** 비어 있지 않은지 확인하고 출력합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (28개, `t3` 추가).
+
+**직접 확인**: `t2`(직접 만들기)와 `t3`(`Ut.jwt`)가 출력한 토큰이 **완전히 같았습니다.**
+
+```
+t2 jwt = eyJhbGciOiJIUzUxMiJ9.eyJhZ2UiOjIzLCJuYW1lIjoiUGF1bCIsImlhdCI6MTc5Njg4NzAwNywiZXhwIjoxODI4NDIzMDA3fQ.NHKvVEzScQqQjKX5RChr…
+t3 jwt = eyJhbGciOiJIUzUxMiJ9.eyJhZ2UiOjIzLCJuYW1lIjoiUGF1bCIsImlhdCI6MTc5Njg4NzAwNywiZXhwIjoxODI4NDIzMDA3fQ.NHKvVEzScQqQjKX5RChr…
+```
+
+- 두 테스트가 **같은 초**(`iat` 1796887007)에 돌았고, 내용·키·만료 기간이 같습니다. HMAC 서명은 입력이 같으면 결과도 같으므로(랜덤 요소 없음) 토큰 전체가 같습니다. `Ut.jwt.toString`이 007의 직접 만들기와 **같은 일**을 한다는 증거입니다.
+- 반대로 1초라도 늦게 만들면 `iat`·`exp`가 달라져 토큰도 달라집니다.
+
+**결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
+
+![008 변경점](docs/images/008-diff.png)
