@@ -1039,3 +1039,128 @@ t3 jwt = eyJhbGciOiJIUzUxMiJ9.eyJhZ2UiOjIzLCJuYW1lIjoiUGF1bCIsImlhdCI6MTc5Njg4Nz
 **결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
 
 ![009 변경점](docs/images/009-diff.png)
+
+## 커밋 010: JWT 검증과 payload 추출 테스트, `Ut.jwt.isValid` (69~70강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/standard/util/Ut.java` | `Ut.jwt.isValid(secret, jwtStr)` 추가: 서명·만료·형식이 모두 맞으면 `true`, 아니면 `false`. `SecretKey` import 추가 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `t2`: 만든 토큰을 jjwt로 직접 검증하고 내용(payload)을 꺼내 비교. `t3`: 출력 대신 `Ut.jwt.isValid`가 `true`인지 확인 |
+
+참고 코드는 69강(테스트에서 직접 검증)과 70강(`isValid` 유틸)을 나눴는데, 69강은 테스트만 바뀌고 둘 다 "JWT 검증" 개념이라 하나로 합쳤습니다.
+
+### 검증이란
+
+토큰을 받은 서버는 두 가지를 해야 합니다.
+
+1. **믿을 수 있는 토큰인가**: `헤더.내용`으로 서명을 다시 계산해 붙어 온 서명과 같은지(위조 여부), `exp`가 지나지 않았는지(만료 여부), 형식이 JWT인지 확인합니다.
+2. **누구인가**: 믿을 수 있으면 내용(payload)에서 `id`, `username`을 꺼냅니다.
+
+jjwt의 `Jwts.parser().verifyWith(키).build().parseSignedClaims(토큰)`이 1번을 한꺼번에 하고, 하나라도 어긋나면 **예외**를 던집니다. 통과하면 `.getPayload()`로 2번의 내용을 얻습니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 010 커밋 시점의 파일 기준입니다.
+
+**`Ut.java`**
+
+```java
+ 8  import javax.crypto.SecretKey;
+...
+39          public static boolean isValid(String secret, String jwtStr) {
+40              SecretKey secretKey = Keys.hmacShaKeyFor(secret.getBytes());
+41
+42              try {
+43                  Jwts.parser()
+44                          .verifyWith(secretKey)
+45                          .build()
+46                          .parseSignedClaims(jwtStr);
+47              } catch (Exception e) {
+48                  return false;
+49              }
+50
+51              return true;
+52          }
+```
+
+- **[8]** `SecretKey` import입니다. 한 줄이 생겨 아래 줄 번호가 1씩 밀렸습니다. `verifyWith`는 `Key`가 아니라 `SecretKey`를 받기 때문에 필요합니다(`toString`의 `Key`는 그대로).
+- **[39]** 시크릿 키와 검사할 토큰 문자열을 받아 `true`/`false`를 돌려줍니다.
+- **[40]** `toString`([27])과 **같은 방법**으로 키를 만듭니다. 만들 때와 같은 키여야 서명이 맞습니다.
+- **[43]** `Jwts.parser()`: 토큰을 읽는 파서 빌더를 시작합니다.
+- **[44]** `verifyWith(secretKey)`: 이 키로 서명을 검증하라고 설정합니다.
+- **[45]** 파서를 완성합니다.
+- **[46]** `parseSignedClaims`: 토큰을 쪼개고, 서명을 다시 계산해 비교하고, `exp`를 지금 시각과 비교합니다. 결과는 쓰지 않고 **예외가 나는지만** 봅니다.
+- **[47~48]** 어떤 이유로든(위조 `SignatureException`, 만료 `ExpiredJwtException`, 형식 오류 `MalformedJwtException` 등) 예외가 나면 `false`입니다. 이유를 구분하지 않고 "못 믿는 토큰"으로 묶습니다.
+- **[51]** 예외 없이 지나가면 `true`입니다.
+
+**`AuthTokenServiceTest.java`**
+
+```java
+ 5  import io.jsonwebtoken.Claims;
+...
+18  import java.util.LinkedHashMap;
+...
+43      @DisplayName("jjwt 최신 방식으로 JWT 생성, {name=\"Paul\", age=23}, 그리고 payload 추출")
+...
+55          Map<String, Object> payload = Map.of(
+56                  "name", "Paul",
+57                  "age", 23
+58          );
+59
+60          String jwt = Jwts.builder()
+61                  .claims(payload) // 내용
+...
+69          // 키가 유효한지 테스트
+70          Claims claims = Jwts.parser()
+71                  .verifyWith(secretKey)
+72                  .build()
+73                  .parseSignedClaims(jwt)
+74                  .getPayload();
+75
+76          Map<String, Object> parsedPayload = new LinkedHashMap<>(claims);
+77
+78          assertThat(parsedPayload)
+79                  .containsAllEntriesOf(payload);
+80      }
+...
+83      @DisplayName("Ut.jwt.toString 를 통해서 JWT 생성, {name=\"Paul\", age=23}, 그리고 jwt 유효성 체크")
+...
+93          assertThat(
+94                  Ut.jwt.isValid(secret, jwt)
+95          )
+96                  .isTrue();
+```
+
+- **[5]** `Claims`(해석된 내용) import, **[18]** `LinkedHashMap` import입니다. 각각 한 줄씩 생겨 아래 줄 번호가 밀렸습니다.
+
+`t2` (jjwt로 직접 검증)
+
+- **[43]** 이름 끝에 "그리고 payload 추출"을 붙였습니다.
+- **[55~58]** 전에는 `.claims(Map.of(...))` 안에 바로 썼던 내용을 `payload` 변수로 뺐습니다. 나중에 꺼낸 내용과 **비교**하려고 기억해 둡니다.
+- **[61]** 전: `.claims(Map.of("name", "Paul", "age", 23))` → 후: `.claims(payload)`. 같은 값입니다.
+- **[69~74]** 전에는 `System.out.println("jwt = " + jwt);`로 출력만 했습니다. 이제는 같은 키로 검증하고 내용을 꺼냅니다. 위조나 만료라면 [73]에서 예외가 나서 테스트가 실패합니다.
+- **[76]** `Claims`는 `Map`이지만 jjwt 전용 객체라, 보통 `Map`인 `LinkedHashMap`으로 복사합니다(넣은 순서 유지).
+- **[78~79]** 꺼낸 내용에 처음 넣은 `name`, `age`가 **모두 그대로** 들어 있는지 확인합니다. 꺼낸 내용에는 `iat`, `exp`도 있으므로 "같다(`isEqualTo`)"가 아니라 "모두 포함한다(`containsAllEntriesOf`)"로 비교합니다.
+
+`t3` (`Ut.jwt.isValid`로 검증)
+
+- **[83]** 이름 끝에 "그리고 jwt 유효성 체크"를 붙였습니다.
+- **[93~96]** 전에는 `System.out.println("jwt = " + jwt);`였습니다. 이제 `Ut.jwt.toString`으로 만든 토큰을 같은 `secret`으로 `Ut.jwt.isValid` 하면 `true`여야 합니다. 만들기와 검증이 짝이 맞는지 확인합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개, 개수는 그대로이고 `t2`, `t3`가 검증까지 하도록 바뀜).
+
+**직접 확인**: 참고 코드의 테스트는 "유효한 토큰 → `true`"만 봅니다. 나머지 경우가 정말 `false`인지 임시 테스트로 확인하고 커밋 전에 지웠습니다.
+
+| 넣은 토큰 | `Ut.jwt.isValid` |
+|---|---|
+| 정상 토큰 | `true` |
+| 내용을 `{"username":"user1","id":1}`로 바꾸고 원래 서명을 붙인 토큰 (위조) | `false` |
+| 정상 토큰을 다른 키로 검사 | `false` |
+| 만료 시간이 -1초인 토큰 (이미 만료) | `false` |
+| `"abc"` (JWT 형식 아님) | `false` |
+
+**결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
+
+![010 변경점](docs/images/010-diff.png)
