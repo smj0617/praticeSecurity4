@@ -1595,3 +1595,146 @@ jjwt
 후:
 
 ![013 후](docs/images/013-login.png)
+
+## 커밋 014: `getActor`가 `accessToken`을 먼저 쓰고, 안 되면 `apiKey`로 (75강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | 헤더(`Bearer {apiKey} {accessToken}`)나 쿠키에서 `accessToken`도 읽음. `accessToken`이 유효하면 그 안의 `id`로 회원을 찾고, 아니면 전처럼 `apiKey`로 찾음 |
+| `src/main/java/com/back/domain/member/member/service/MemberService.java` | `payload(accessToken)`(→ `AuthTokenService`), `findById(id)` 추가, `Map` import |
+
+### 인증 규칙
+
+- **`apiKey`는 필수, `accessToken`은 선택**입니다. `apiKey`가 없으면 `accessToken`이 있어도 `401-1`입니다.
+- 둘 다 있으면 **`accessToken`을 먼저** 봅니다. 유효하면(서명·만료 통과) 토큰 안의 `id`로 회원을 찾습니다.
+- `accessToken`이 없거나, 위조·만료로 유효하지 않으면 **`apiKey`로** 찾습니다. 그래서 20분이 지나 액세스 토큰이 만료되어도 `apiKey`로 계속 인증됩니다(나중에 이때 새 액세스 토큰을 다시 발급하게 됩니다).
+- 헤더로 보낼 때는 `Authorization: Bearer {apiKey} {accessToken}`처럼 **공백으로 두 값을 이어** 보냅니다. 쿠키는 커밋 013부터 로그인 때 둘 다 설정됩니다.
+
+### 75강 메모: 왜 `AuthTokenService`를 `MemberService` 뒤에 숨기나
+
+- 다른 클래스(`Rq`, 컨트롤러)가 `AuthTokenService`의 존재를 몰라도 되게 해서 **전체 복잡도를 낮추려는** 강사의 설계입니다. 이미 모두가 아는 `MemberService` 하나만 쓰면 됩니다.
+- 그렇다고 토큰 코드를 `MemberService`로 다 옮기면 `MemberService`가 너무 커지고 한 클래스가 여러 책임을 지게 됩니다(단일 책임 원칙 위반). 그래서 클래스는 나누고, `AuthTokenService`의 메서드는 패키지 전용으로 두고(013), `MemberService`가 한 줄로 넘겨줍니다.
+- 꼭 이렇게 해야 하는 것은 아닙니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 014 커밋 시점의 파일 기준입니다.
+
+**`Rq.java`**
+
+전 (013):
+
+```java
+22      public Member getActor() {
+23          String apiKey;
+...
+31              apiKey = headerAuthorization.substring("Bearer ".length()).trim();
+32          } else {
+33              apiKey = getCookieValue("apiKey", "");
+34          }
+...
+39          Member member = memberService
+40                  .findByApiKey(apiKey)
+41                  .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+```
+
+후 (014):
+
+```java
+13  import java.util.Map;
+...
+23      public Member getActor() {
+24          String apiKey;
+25          String accessToken;
+...
+33              String[] headerAuthorizationBits = headerAuthorization.split(" ", 3);
+34
+35              apiKey = headerAuthorizationBits[1];
+36              accessToken = headerAuthorizationBits.length == 3 ? headerAuthorizationBits[2] : "";
+37          } else {
+38              apiKey = getCookieValue("apiKey", "");
+39              accessToken = getCookieValue("accessToken", "");
+40          }
+41
+42          if (apiKey.isBlank())
+43              throw new ServiceException("401-1", "로그인 후 이용해주세요.");
+44
+45          Member member = null;
+46
+47          if (!accessToken.isBlank()) {
+48              Map<String, Object> payload = memberService.payload(accessToken);
+49
+50              if (payload != null) {
+51                  int id = (int) payload.get("id");
+52                  member = memberService.findById(id) // 임시코드, 추후 DB 조회 없이 회원객체 생성할 예정
+53                          .orElse(null);
+54              }
+55          }
+56
+57          if (member == null) {
+58              member = memberService
+59                      .findByApiKey(apiKey)
+60                      .orElseThrow(() -> new ServiceException("401-3", "API 키가 유효하지 않습니다."));
+61          }
+62
+63          return member;
+```
+
+- **[13]** `Map` import입니다. 한 줄이 생겨 아래 줄 번호가 1씩 밀렸습니다.
+- **[25]** `accessToken` 변수를 추가합니다. 아래 `if`/`else` 두 갈래에서 반드시 값이 정해집니다.
+- **[33]** 전([31])에는 `Bearer ` 뒤 전부를 `apiKey`로 썼습니다. 이제 공백 기준으로 **최대 3조각**으로 나눕니다. `"Bearer user1 eyJ…"` → `["Bearer", "user1", "eyJ…"]`. 3으로 제한해서 세 번째 조각 뒤에 공백이 더 있어도 더 쪼개지 않습니다.
+- **[35]** 두 번째 조각이 `apiKey`입니다. `[28~31]`의 `startsWith("Bearer ")` 검사를 통과했으므로 조각은 최소 2개라 `[1]`이 항상 있습니다. 전의 `.trim()`은 없어졌습니다.
+- **[36]** 조각이 3개면 세 번째가 `accessToken`, 아니면(`Bearer user1`처럼 `apiKey`만) 빈 문자열입니다. 그래서 전처럼 `apiKey`만 보내도 됩니다.
+- **[39]** 헤더가 없으면 쿠키에서 `accessToken`도 읽습니다(013에서 로그인 때 설정됨).
+- **[42~43]** 바뀌지 않았습니다. 여기가 "`apiKey`는 필수"입니다. `accessToken`만 있어도 여기서 `401-1`입니다.
+- **[45]** 아직 회원을 못 찾았다는 뜻으로 `null`에서 시작합니다.
+- **[47]** `accessToken`이 있을 때만 시도합니다.
+- **[48]** `MemberService.payload` → `AuthTokenService.payload` → `Ut.jwt.payload`로 검증하고 `id`, `username`을 꺼냅니다. 위조·만료면 `null`입니다.
+- **[50~53]** 유효하면 토큰의 `id`로 회원을 찾습니다. 주석대로 **임시 코드**입니다. 지금은 `findById`로 DB를 조회하므로 아직 DB 조회가 줄지 않습니다. 나중에 토큰의 `id`, `username`만으로 회원 객체를 만들어 DB 조회를 없앨 예정입니다. 회원이 지워졌으면 `orElse(null)`로 `null`입니다.
+- **[57~61]** 토큰으로 못 찾았으면(토큰 없음, 무효, 회원 없음) 전처럼 `apiKey`로 찾고, 그래도 없으면 `401-3`입니다.
+
+**`MemberService.java`**
+
+```java
+ 9  import java.util.Map;
+...
+45      public Map<String, Object> payload(String accessToken) {
+46          return authTokenService.payload(accessToken);
+47      }
+48
+49      public Optional<Member> findById(int id) {
+50          return memberRepository.findById(id);
+51      }
+```
+
+- **[9]** `Map` import입니다.
+- **[45~47]** `Rq`는 `AuthTokenService`를 모르므로(그리고 패키지가 달라 부를 수도 없으므로) `MemberService`가 대신 넘겨 줍니다. `genAccessToken`([41~43])과 같은 모양입니다.
+- **[49~51]** 회원 번호로 찾기입니다. `MemberRepository`는 `JpaRepository`라 `findById`를 이미 가지고 있습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개). 기존 테스트는 모두 `Bearer {apiKey}`나 `apiKey` 쿠키만 보내서 `[36]`·`[39]`에서 `accessToken`이 빈 값이 되고, 전과 똑같이 `apiKey`로 인증됩니다.
+
+**직접 확인** (`bootRun` 후 `GET /api/v1/members/me`, 로그에서 회원 조회 조건 확인)
+
+| 보낸 값 | 전 (013) | 후 (014) | 후: 회원 조회 SQL |
+|---|---|---|---|
+| `Bearer user1` | 200 유저1 | 200 유저1 | `where api_key=?` |
+| `Bearer user1 {user1 토큰}` | **401-3** (전에는 `user1 eyJ…` 전체를 `apiKey`로 봄) | **200 유저1** | `where id=?` |
+| `Bearer user1 {망가진 토큰}` | 401-3 | 200 유저1 | `where api_key=?` (토큰 무효 → `apiKey`) |
+| `Bearer wrong {user1 토큰}` | - | 200 유저1 | `where id=?` (토큰이 유효하면 `apiKey`는 확인 안 함) |
+| `Bearer user1 {user2 토큰}` | - | 200 **유저2** | `where id=?` (토큰 쪽 회원이 우선) |
+| 쿠키 `apiKey=user1; accessToken={user1 토큰}` | - | 200 유저1 | `where id=?` |
+| 쿠키 `accessToken={user1 토큰}`만 | - | 401-1 | 없음 (`apiKey` 필수) |
+
+- 아래 두 줄에서 보듯, 토큰이 유효하면 `apiKey`는 **비어 있지만 않으면** 아무 값이어도 됩니다. 신원은 토큰이 정합니다.
+
+**결과 화면**: Swagger `Authorize`에 `user1 {로그인으로 받은 accessToken}`을 넣고 `GET /api/v1/members/me` 실행. Curl에 `Authorization: Bearer user1 eyJ…`가 보입니다.
+
+전 (013): `user1 eyJ…` 전체를 `apiKey`로 봐서 `401-3`
+
+![014 전](docs/images/014-me-before.png)
+
+후 (014): `apiKey`와 `accessToken`으로 나눠 읽고, 토큰으로 인증되어 200
+
+![014 후](docs/images/014-me.png)
