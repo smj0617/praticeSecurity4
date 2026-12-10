@@ -442,3 +442,97 @@ Set-Cookie: apiKey=; Expires=Thu, 01 Jan 1970 00:00:10 GMT; Path=/; HttpOnly
 로그아웃 뒤 내 정보 (쿠키가 없어서 `401-1`):
 
 ![004 로그아웃 뒤 내 정보](docs/images/004-me-after-logout.png)
+
+## 커밋 005: Swagger에 `Authorize` 버튼 추가, `@SecurityScheme`·`@SecurityRequirement` (56~57강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/springDoc/SpringDocConfig.java` | `@SecurityScheme(name = "bearerAuth", …)`와 import 2줄 추가 |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | 클래스에 `@SecurityRequirement(name = "bearerAuth")`와 import 추가 |
+| `src/main/java/com/back/domain/post/post/controller/ApiV1PostController.java` | 같음 |
+| `src/main/java/com/back/domain/post/postComment/controller/ApiV1PostCommentController.java` | 같음 |
+
+참고 코드는 57강을 두 커밋(`@SecurityScheme` 추가 → 각 컨트롤러에 `@SecurityRequirement`)으로 나눴습니다. 앞 커밋만으로는 버튼만 생기고 요청에 헤더가 붙지 않아서, 하나로 합쳤습니다.
+
+### 56강 메모: 쿠키라서 Swagger에서 로그인·로그아웃이 된다 (코드 커밋 없음)
+
+Swagger UI도 브라우저에서 도는 웹 페이지입니다. 그래서 Swagger에서 `POST /api/v1/members/login`을 실행하면 브라우저에 `apiKey` 쿠키가 생기고, 이후 Swagger가 보내는 요청에도 브라우저가 쿠키를 자동으로 붙입니다. 글 작성 같은 인증이 필요한 API도 Swagger에서 그냥 실행됩니다. `DELETE /api/v1/members/logout`을 실행하면 쿠키가 지워져서 다시 401이 됩니다. 이 흐름은 커밋 004의 "직접 확인"에서 이미 확인했습니다.
+
+### 왜 `@SecurityScheme`이 또 필요한가
+
+쿠키 방식은 "Swagger에서 로그인 API를 먼저 실행"해야 합니다. 그리고 `Authorization` 헤더로 인증하는 경우(Postman, 앱 등)는 Swagger에서 시험할 수 없었습니다. Swagger 화면에 헤더를 넣을 칸이 없었기 때문입니다. 그래서 커밋 002~004의 스크린샷은 스크립트가 헤더를 몰래 붙였습니다.
+
+- `@SecurityScheme`: OpenAPI 문서에 "이 API 서버는 `Authorization: Bearer …` 방식으로 인증한다"는 **인증 방식을 등록**합니다. Swagger UI가 이것을 보고 오른쪽 위에 **`Authorize` 버튼**을 만듭니다.
+- `@SecurityRequirement`: "이 API는 그 인증 방식을 쓴다"고 **API마다 연결**합니다. 연결된 API에는 자물쇠 아이콘이 붙고, `Authorize`에 넣은 값이 그 API 요청의 `Authorization` 헤더로 실립니다.
+- 둘 다 **문서(Swagger)에만 영향**을 줍니다. 실제 인증은 여전히 `Rq.getActor()`가 하고, 서버 동작은 바뀌지 않습니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 005 커밋 시점의 파일 기준입니다.
+
+**`SpringDocConfig.java`**
+
+```java
+ 4  import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
+ 5  import io.swagger.v3.oas.annotations.info.Info;
+ 6  import io.swagger.v3.oas.annotations.security.SecurityScheme;
+...
+19  @SecurityScheme(
+20          name = "bearerAuth",
+21          type = SecuritySchemeType.HTTP,
+22          bearerFormat = "JWT",
+23          scheme = "bearer"
+24  )
+25  public class SpringDocConfig {
+```
+
+- **[4], [6]** `SecuritySchemeType`(인증 방식 종류)와 `@SecurityScheme` import입니다. `Info` import 앞뒤로 들어가 아래 줄 번호가 2 밀렸습니다.
+- **[19]** 문서에 인증 방식 하나를 등록합니다. 설정 클래스(`@Configuration`)에 붙여 두면 springdoc이 읽습니다.
+- **[20]** `name = "bearerAuth"`: 이 인증 방식의 **이름**입니다. 컨트롤러의 `@SecurityRequirement(name = "bearerAuth")`가 이 이름으로 찾아옵니다. 두 곳의 철자가 같아야 합니다.
+- **[21]** `SecuritySchemeType.HTTP`: HTTP 표준 `Authorization` 헤더를 쓰는 방식입니다. (다른 종류로 `APIKEY`(임의 헤더·쿼리·쿠키), `OAUTH2` 등이 있습니다.)
+- **[22]** `bearerFormat = "JWT"`: 토큰 형식에 대한 **설명용 표시**일 뿐, 검사는 하지 않습니다. 지금 우리 토큰은 `apiKey`라서 JWT가 아니지만 3부(JWT)를 내다보고 참고 코드 그대로 두었습니다.
+- **[23]** `scheme = "bearer"`: `Authorization` 헤더 값 앞에 `Bearer `를 붙이라는 뜻입니다. 그래서 `Authorize` 창에는 `user1`만 넣으면 요청에 `Authorization: Bearer user1`이 나갑니다.
+
+**컨트롤러 세 개** (회원 예시, 글·댓글도 같은 두 줄)
+
+```java
+ 9  import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+...
+26  @Tag(name = "ApiV1MemberController", description = "API 회원 컨트롤러")
+27  @SecurityRequirement(name = "bearerAuth")
+28  public class ApiV1MemberController {
+```
+
+- **[9]** `@SecurityRequirement` import입니다. (글 컨트롤러는 [10], 댓글 컨트롤러는 [11])
+- **[27]** 클래스에 붙였으므로 **이 컨트롤러의 모든 API**가 `bearerAuth`를 씁니다. (글 [27], 댓글 [26])
+  - 그래서 로그인·회원가입·로그아웃에도 자물쇠가 붙습니다. 인증이 필요 없는 API에 헤더가 같이 가도 서버는 무시하므로 문제는 없습니다. 메서드에만 따로 붙이는 방법도 있지만 강의처럼 클래스 단위로 붙였습니다.
+- 줄이 하나씩 늘어 각 파일의 아래 줄 번호가 2씩 밀렸습니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (25개). 문서용 어노테이션이라 테스트 결과는 그대로입니다.
+
+**직접 확인** (`/v3/api-docs/apiV1` JSON)
+
+| | 전 (004) | 후 (005) |
+|---|---|---|
+| `components.securitySchemes` | 없음 | `{"bearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}}` |
+| `GET /api/v1/members/me`의 `security` | 없음 | `[{"bearerAuth": []}]` |
+
+**결과 화면**: Swagger UI 첫 화면에서 `Authorize` 버튼과 자물쇠 아이콘이 새로 생겼습니다.
+
+전:
+
+![005 전](docs/images/005-top-before.png)
+
+후:
+
+![005 후](docs/images/005-top.png)
+
+`Authorize`를 눌러 `user1`을 넣습니다(`Bearer `는 Swagger가 붙임).
+
+![005 Authorize](docs/images/005-authorize.png)
+
+그다음 `GET /api/v1/members/me`를 실행하면 200입니다. 이번에는 스크립트가 아니라 **Swagger가 직접** 헤더를 붙여서, Curl에 `-H 'Authorization: Bearer user1'`이 보입니다.
+
+![005 내 정보](docs/images/005-me.png)
