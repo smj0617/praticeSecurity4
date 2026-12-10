@@ -918,3 +918,124 @@ t3 jwt = eyJhbGciOiJIUzUxMiJ9.eyJhZ2UiOjIzLCJuYW1lIjoiUGF1bCIsImlhdCI6MTc5Njg4Nz
 **결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
 
 ![008 변경점](docs/images/008-diff.png)
+
+## 커밋 009: `AuthTokenService.genAccessToken`, 회원 `id`·`username`을 담은 JWT 발급 (67~68강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | `genAccessToken(Member)` 추가: 회원의 `id`, `username`을 담은 JWT를 1년 만료로 만듦 |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | `MemberService` 주입, `genAccessToken` 테스트 `t4` 추가 |
+
+### 67강 메모: 액세스 토큰 안에는 회원 정보가 들어 있어야 한다 (코드 커밋 없음)
+
+로그인 후 글을 쓰는 흐름을 `apiKey` 방식과 액세스 토큰 방식으로 비교하면 다음과 같습니다.
+
+| 단계 | `apiKey` 방식 | 액세스 토큰(JWT) 방식 |
+|---|---|---|
+| 로그인 | 회원 조회 → `apiKey` 돌려줌 | 회원 조회 → JWT를 만들어 돌려줌 |
+| 글 작성 요청 | `Authorization`/쿠키로 `apiKey` 전달 | `Authorization`/쿠키로 JWT 전달 |
+| 요청자 확인 | `SELECT … WHERE api_key = ?` | 서버가 JWT 서명을 검증하고 안의 `id`, `username`을 꺼냄 (**DB 조회 없음**) |
+| 글 작성의 SQL | 2번 (`SELECT`, `INSERT`) | 1번 (`INSERT`) |
+
+토큰만 보고 "누구인지" 알아야 하므로, **토큰 안에 회원을 알아볼 정보(`id`, `username`)를 넣어야** 합니다. 비밀번호 같은 민감한 정보는 넣지 않습니다(JWT 내용은 누구나 읽을 수 있음, 007 참고).
+
+### 코드 상세 설명
+
+> 줄 번호는 009 커밋 시점의 파일 기준입니다.
+
+**`AuthTokenService.java`**
+
+전 (008):
+
+```java
+1  package com.back.domain.member.member.service;
+2
+3  import org.springframework.stereotype.Service;
+4
+5  @Service
+6  public class AuthTokenService {
+7  }
+```
+
+후 (009):
+
+```java
+ 3  import com.back.domain.member.member.entity.Member;
+ 4  import com.back.standard.util.Ut;
+ 5  import org.springframework.stereotype.Service;
+ 6
+ 7  import java.util.Map;
+ 8
+ 9  @Service
+10  public class AuthTokenService {
+11      public String genAccessToken(Member member) {
+12          long id = member.getId();
+13          String username = member.getUsername();
+14
+15          return Ut.jwt.toString(
+16                  "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890",
+17                  60 * 60 * 24 * 365,
+18                  Map.of("id", id, "username", username)
+19          );
+20      }
+21  }
+```
+
+- **[3~4], [7]** `Member`, `Ut`, `Map` import가 추가되었습니다. 그래서 클래스 선언이 [6] → [10]으로 밀렸습니다.
+- **[11]** `genAccessToken`: 회원 한 명을 받아 그 회원의 **액세스 토큰**을 만들어 돌려줍니다. `gen`은 generate(생성)의 줄임입니다.
+- **[12]** 회원 번호를 꺼냅니다. `BaseEntity`의 `id`는 `int`인데 `long` 변수에 담았으므로 자동으로 넓혀집니다(widening). 그래서 JWT에는 숫자 `3`으로 들어갑니다.
+- **[13]** 아이디(`username`)를 꺼냅니다.
+- **[15]** 008에서 만든 `Ut.jwt.toString`으로 토큰을 만듭니다. `AuthTokenService`는 jjwt를 직접 쓰지 않습니다(65강 설계).
+- **[16]** 시크릿 키를 아직 코드에 그대로 적었습니다. 테스트의 `secret`과 같은 값입니다. 나중에 설정 파일로 옮겨야 할 부분입니다.
+- **[17]** 만료 1년(초 단위)입니다. 액세스 토큰은 보통 짧게(15분~1시간) 하지만, 지금은 연습 단계라 강의대로 1년입니다.
+- **[18]** 토큰 내용으로 `id`와 `username`만 넣습니다. 이 두 값이면 DB 없이도 요청자를 알 수 있습니다.
+
+**`AuthTokenServiceTest.java`**
+
+```java
+ 3  import com.back.domain.member.member.entity.Member;
+...
+25      @Autowired
+26      private MemberService memberService;
+27
+28      @Autowired
+29      private AuthTokenService authTokenService;
+30
+31      private final int expireSeconds = 60 * 60 * 24 * 365;
+...
+79      @Test
+80      @DisplayName("authTokenService.genAccessToken(member);")
+81      void t4() {
+82          Member memberUser1 = memberService.findByUsername("user1").get();
+83
+84          String accessToken = authTokenService.genAccessToken(memberUser1);
+85
+86          assertThat(accessToken).isNotBlank();
+87
+88          System.out.println("accessToken = " + accessToken);
+89      }
+```
+
+- **[3]** `Member` import입니다. 한 줄이 생겨 아래 줄 번호가 1씩 밀렸습니다.
+- **[25~27]** 샘플 회원을 꺼내기 위해 `MemberService`를 주입합니다. 아래에 빈 줄이 하나 있습니다.
+- **[30]** `authTokenService` 필드와 `expireSeconds` 필드 사이에 빈 줄이 하나 생겼습니다(모양만 바뀜).
+- **[82]** `BaseInitData`가 만든 `user1`을 DB에서 꺼냅니다.
+- **[84]** 그 회원의 액세스 토큰을 만듭니다.
+- **[86]** 비어 있지 않은지 확인합니다.
+- **[88]** 토큰을 출력해 내용을 눈으로 확인합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (29개, `t4` 추가).
+
+**직접 확인**: `t4`가 출력한 토큰의 가운데 부분(내용)을 Base64URL로 풀면 다음과 같습니다.
+
+```
+{"username":"user1","id":3,"iat":1796887854,"exp":1828423854}
+```
+
+`user1`의 번호(3)와 아이디가 들어 있습니다. 이 토큰만 있으면 서버는 DB를 보지 않고 "3번 회원 `user1`의 요청"임을 알 수 있습니다(검증은 다음 강의).
+
+**결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
+
+![009 변경점](docs/images/009-diff.png)
