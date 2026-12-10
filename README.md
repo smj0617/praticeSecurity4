@@ -638,3 +638,162 @@ logout 200  Set-Cookie: apiKey=; Expires=Thu, 01 Jan 1970 00:00:10 GMT; Path=/; 
 **결과 화면**: 동작이 그대로이므로 **커밋 변경점**을 캡처했습니다.
 
 ![006 변경점](docs/images/006-diff.png)
+
+## 커밋 007: jjwt 추가, `AuthTokenService`와 JWT 생성 테스트 (60~65강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `build.gradle.kts` | JWT 라이브러리 jjwt 0.13.0(`jjwt-api`, `jjwt-impl`, `jjwt-jackson`) 추가 |
+| `src/main/java/com/back/domain/member/member/service/AuthTokenService.java` | 새 파일. 아직 비어 있는 서비스(앞으로 토큰 발급·해석을 맡음) |
+| `src/test/java/com/back/domain/member/member/service/AuthTokenServiceTest.java` | 새 파일. 서비스 빈 존재 테스트(`t1`), jjwt로 JWT를 만드는 테스트(`t2`) |
+
+참고 코드는 64강(라이브러리 + 빈 서비스)과 65강(JWT 생성 테스트)을 따로 커밋했는데, 64강만으로는 내용이 적어서 하나로 합쳤습니다.
+
+### 60~63강 메모: 왜 JWT 액세스 토큰인가 (코드 커밋 없음)
+
+**지금 구조의 문제 (61~62강)**: `getActor()`는 요청마다 `SELECT * FROM member WHERE api_key = ?`를 실행합니다. `apiKey`는 그냥 랜덤 문자열이라, 진짜인지 알려면 **DB에 물어볼 수밖에** 없습니다. 나쁜 방법은 아니지만 요청이 많으면 DB 부담이 커집니다.
+
+**위조지폐 비유 (63강)**
+
+| 방법 | 어떻게 확인하나 | 우리 코드 |
+|---|---|---|
+| 1 (느림) | 일련번호를 한국은행 DB에서 조회 | `apiKey` |
+| 2 (빠름) | 전문가가 지폐 자체(홀로그램 등)를 보고 판단 | JWT 액세스 토큰 |
+
+**JWT가 필요한 이유를 단계별로**
+
+1. `{id: 1}`만 보내면 → 이름·권한 등을 알려면 결국 `SELECT`가 필요합니다.
+2. `{id: 1, username: "admin", name: "홍", roles: ["ADMIN"]}`처럼 다 담아 보내면 → `SELECT`는 필요 없지만, **누가 조작했는지 알 방법이 없습니다.**
+3. 내용(JSON)에 **시크릿 키로 만든 서명**을 붙이면(JWT) → 서버는 시크릿 키만으로 조작 여부를 바로 확인합니다. 대신 시크릿 키가 새지 않게 관리해야 합니다.
+
+편지(JSON)에 찍은 밀랍 인장(서명)과 같습니다. 인장은 누구나 볼 수 있지만, 인장 도장(시크릿 키)이 없으면 똑같이 찍을 수 없습니다.
+
+**액세스 토큰과 리프레시 토큰 (60강)**: 지금의 `apiKey`는 앞으로 **리프레시 토큰** 역할을 하고, JWT로 만든 **액세스 토큰**을 새로 도입합니다.
+
+| 구분 | 액세스 토큰 (JWT) | 리프레시 토큰 (`apiKey`) |
+|---|---|---|
+| 수명 | 짧음 (15분~1시간) | 김 (원하는 만큼) |
+| 폐기 | 불가능 (서버가 기억하지 않으므로) | 가능 (DB에서 바꾸거나 지우면 됨) |
+| 확인 방법 | 서명 검증, DB 조회 없음 | DB 조회 |
+| 용도 | API 요청 인증 | 새 액세스 토큰 발급 (이것으로도 인증 가능) |
+
+### JWT 생성에 필요한 것 (64~65강)
+
+- **서명키**(`SecretKey`): 서명을 만들고 검증하는 비밀 값. 서버만 압니다.
+- **서명 알고리즘**: HS256/HS384/HS512 등. jjwt는 키 길이를 보고 알맞은 것을 고릅니다.
+- **클레임**(claims): 토큰에 담을 데이터. 예) `{name="Paul", age=23}`
+- **생성 시각**(`iat`, issued at), **만료 시각**(`exp`, expiration)
+
+**JWT는 암호화가 아니라 인코딩입니다.** 내용은 Base64URL로 바꿨을 뿐이라 **누구나 읽을 수 있습니다.** 서명은 "조작되지 않았다"만 보장합니다. 그래서 비밀번호 같은 민감한 정보는 JWT에 넣으면 안 됩니다.
+
+### 코드 상세 설명
+
+> 줄 번호는 007 커밋 시점의 파일 기준입니다.
+
+**`build.gradle.kts`**
+
+```kotlin
+31  	implementation("io.jsonwebtoken:jjwt-api:0.13.0")
+32  	runtimeOnly("io.jsonwebtoken:jjwt-impl:0.13.0")
+33  	runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.13.0")
+```
+
+- **[31]** `jjwt-api`: 우리 코드가 직접 부르는 클래스(`Jwts`, `Keys` 등)입니다. 컴파일할 때 필요하므로 `implementation`입니다.
+- **[32]** `jjwt-impl`: 실제 동작 구현입니다. 우리 코드가 직접 부르지 않고 실행할 때만 필요해서 `runtimeOnly`입니다. 이렇게 나누면 실수로 내부 구현 클래스를 쓰는 일을 막습니다.
+- **[33]** `jjwt-jackson`: 클레임(Map)을 JSON으로 바꾸는 데 Jackson을 씁니다. 역시 실행 때만 필요합니다.
+
+**`AuthTokenService.java`**
+
+```java
+5  @Service
+6  public class AuthTokenService {
+7  }
+```
+
+- **[5~6]** 앞으로 JWT를 만들고 해석하는 일을 맡을 서비스의 자리만 만들어 둡니다. 지금은 빈 클래스입니다. 강의 설계로는 `MemberService`만 이 서비스를 쓰고, 이 서비스는 jjwt를 직접 쓰지 않고 다음 강의에서 만들 `Ut.jwt` 유틸을 거칩니다.
+
+**`AuthTokenServiceTest.java`**
+
+```java
+19  @SpringBootTest
+20  @ActiveProfiles("test")
+21  @Transactional
+22  public class AuthTokenServiceTest {
+23      @Autowired
+24      private AuthTokenService authTokenService;
+25
+26      @Test
+27      @DisplayName("authTokenService 서비스가 존재한다.")
+28      void t1() {
+29          assertThat(authTokenService).isNotNull();
+30      }
+31
+32      @Test
+33      @DisplayName("jjwt 최신 방식으로 JWT 생성, {name=\"Paul\", age=23}")
+34      void t2() {
+35          // 토큰 만료기간: 1년
+36          long expireMillis = 1000L * 60 * 60 * 24 * 365;
+37
+38          byte[] keyBytes = "abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz1234567890".getBytes(StandardCharsets.UTF_8);
+39          SecretKey secretKey = Keys.hmacShaKeyFor(keyBytes);
+40
+41          // 발행 시간과 만료 시간 설정
+42          Date issuedAt = new Date();
+43          Date expiration = new Date(issuedAt.getTime() + expireMillis);
+44
+45          String jwt = Jwts.builder()
+46                  .claims(Map.of("name", "Paul", "age", 23)) // 내용
+47                  .issuedAt(issuedAt) // 생성날짜
+48                  .expiration(expiration) // 만료날짜
+49                  .signWith(secretKey) // 키 서명
+50                  .compact();
+51
+52          assertThat(jwt).isNotBlank();
+53
+54          System.out.println("jwt = " + jwt);
+55      }
+56  }
+```
+
+- **[3~4]** `Jwts`(토큰 만들기·읽기의 시작점), `Keys`(키 만들기) import입니다. **[12~15]** `SecretKey`, `StandardCharsets`, `Date`, `Map` import입니다.
+- **[19~21]** 컨트롤러 테스트와 같은 설정입니다. 스프링을 띄우고 `test` 프로필을 쓰며, 테스트가 끝나면 롤백합니다.
+- **[23~24]** 스프링이 `AuthTokenService` 빈을 주입합니다.
+- **[29]** `t1`: `@Service`가 붙어 빈으로 등록되었는지 확인합니다.
+- **[36]** 만료 기간을 밀리초로 계산합니다. 1000ms × 60초 × 60분 × 24시간 × 365일 = 1년. `1000L`로 `long`을 써야 곱셈이 `int` 범위를 넘지 않습니다.
+- **[38]** 시크릿 키 문자열을 바이트 배열로 바꿉니다. 72바이트(576비트)입니다. 연습용이라 코드에 그대로 썼지만, 실제로는 설정 파일 등으로 빼고 코드에 노출하지 않아야 합니다.
+- **[39]** `Keys.hmacShaKeyFor`: 바이트로 HMAC-SHA 서명 키를 만듭니다. 키가 256비트보다 짧으면 예외를 던집니다. 512비트 이상이라 **HS512**가 선택됩니다.
+- **[42~43]** 지금 시각을 생성 시각으로, 1년 뒤를 만료 시각으로 둡니다.
+- **[45]** `Jwts.builder()`: JWT를 조립하기 시작합니다.
+- **[46]** 클레임(내용)으로 `name`, `age`를 넣습니다.
+- **[47~48]** 표준 클레임 `iat`, `exp`를 넣습니다. 초 단위 숫자로 기록됩니다.
+- **[49]** `signWith(secretKey)`: 헤더와 내용에 대해 키로 서명합니다.
+- **[50]** `compact()`: `헤더.내용.서명` 세 부분을 `.`으로 이은 문자열로 만듭니다.
+- **[52]** 빈 문자열이 아닌지만 확인합니다. 검증(해석)은 다음 강의에서 합니다.
+- **[54]** 만든 토큰을 출력해서 눈으로 확인합니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (27개, `AuthTokenServiceTest` 2개 추가).
+
+**직접 확인**: `t2`가 출력한 토큰입니다.
+
+```
+eyJhbGciOiJIUzUxMiJ9.eyJhZ2UiOjIzLCJuYW1lIjoiUGF1bCIsImlhdCI6MTc5Njg4NDk5NiwiZXhwIjoxODI4NDIwOTk2fQ.VIsOwaE5JFr3eFTYTcnMSnuXR1jOiyeoQhROGsVd90AcpDVrFs8HDGjLCEq9OPm4-5RkfyhcR6GSwOwS0LDBmg
+```
+
+강의는 jwt.is 같은 온라인 디코더를 쓰지만, 여기서는 파이썬 표준 라이브러리로 직접 풀어 봤습니다.
+
+| 부분 | Base64URL로 풀면 |
+|---|---|
+| 헤더 | `{"alg":"HS512"}` |
+| 내용 | `{"age":23,"name":"Paul","iat":1796884996,"exp":1828420996}` (`iat` 2026-12-10 15:43:16, `exp` 2027-12-10 15:43:16) |
+| 서명 | `헤더.내용`을 시크릿 키로 HMAC-SHA512 한 값 |
+
+- 시크릿 키 **없이도** 헤더와 내용을 그대로 읽을 수 있습니다(암호화가 아니라 인코딩).
+- 같은 키로 서명을 다시 계산하면 일치합니다 → `valid True`.
+- 내용의 `age`를 `99`로 바꾸고 원래 서명을 붙이면 → `False` (조작 탐지).
+- 다른 키로 계산하면 → `False` (키가 없으면 서명을 만들 수 없음).
+
+**결과 화면**: API는 바뀌지 않았으므로 **커밋 변경점**을 캡처했습니다.
+
+![007 변경점](docs/images/007-diff.png)
