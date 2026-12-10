@@ -291,3 +291,154 @@ update member set api_key = user3 ... where id = 5                ← 트랜잭�
 `prod`에서 `Bearer user1`로 내 정보 후:
 
 ![003 prod 내 정보 후](docs/images/003-prod-me.png)
+
+## 커밋 004: 로그아웃 API(`DELETE /api/v1/members/logout`)와 테스트, `Rq.deleteCookie` (55강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | 쿠키를 지우라고 브라우저에 알리는 `deleteCookie(name)` 추가 |
+| `src/main/java/com/back/domain/member/member/controller/ApiV1MemberController.java` | `logout()` 추가, `DeleteMapping` import 추가 |
+| `src/test/java/com/back/domain/member/member/controller/ApiV1MemberControllerTest.java` | `로그아웃` 테스트(`t5`) 추가, `MockMvcRequestBuilders`의 `get`·`post` import를 `*`로 합침 |
+
+참고 코드는 55강을 테스트 커밋과 구현 커밋으로 나눴는데, 하나로 합쳤습니다.
+
+### 왜 로그아웃을 백엔드가 해야 하나
+
+로그인하면 `apiKey` 쿠키가 생기고(48강), 이 쿠키는 `HttpOnly`입니다(49강). `HttpOnly` 쿠키는 **자바스크립트가 읽지도 지우지도 못합니다.** 그래서 프론트엔드가 `document.cookie`로 로그아웃을 처리할 수 없고, **백엔드에 요청해서 백엔드가 지워 줘야** 합니다.
+
+그런데 서버는 브라우저의 쿠키를 직접 지울 방법이 없습니다. 대신 응답에 **"이 쿠키는 이미 만료됐다"는 `Set-Cookie`** 를 실어 보내고, 그것을 받은 브라우저가 스스로 쿠키를 지웁니다.
+
+- 같은 쿠키로 인정받으려면 **이름과 `Path`가 만들 때와 같아야** 합니다. 그래서 `setCookie`처럼 `Path=/`로 보냅니다. `Path`가 다르면 다른 쿠키로 취급돼서 원래 쿠키가 남습니다.
+- 서버에 저장된 것은 지우지 않습니다. `apiKey`는 그대로이므로, 키를 알고 있으면 `Authorization` 헤더로는 여전히 인증됩니다. 이 로그아웃은 **이 브라우저에서 쿠키를 지우는 것**입니다.
+- 지우는 요청이라 `DELETE` 메서드를 씁니다(로그인 상태를 지움).
+
+### 코드 상세 설명
+
+> 줄 번호는 004 커밋 시점의 파일 기준입니다.
+
+**`Rq.java`**
+
+```java
+62      public void setCookie(String name, String value) {
+...
+68      }
+69
+70      public void deleteCookie(String name) {
+71          Cookie cookie = new Cookie(name, "");
+72          cookie.setPath("/");
+73          cookie.setHttpOnly(true);
+74          cookie.setMaxAge(0);
+75
+76          resp.addCookie(cookie);
+77      }
+```
+
+- **[70]** 지울 쿠키의 이름만 받습니다. `setCookie`와 짝이 되는 메서드입니다.
+- **[71]** 값은 빈 문자열입니다. 어차피 지워질 쿠키라 값은 의미가 없지만, 혹시 남더라도 키가 담겨 있지 않게 합니다.
+- **[72]** `Path=/`: 로그인 때 만든 쿠키와 같은 경로여야 같은 쿠키로 인식되어 지워집니다.
+- **[73]** `HttpOnly`도 만들 때와 같게 둡니다.
+- **[74]** `setMaxAge(0)`: "수명 0초", 즉 지금 바로 만료라는 뜻입니다. 이 속성이 실제로 쿠키를 지우게 하는 핵심입니다. (설정하지 않으면 기본값 `-1`로, 브라우저를 닫을 때까지 사는 세션 쿠키입니다.)
+- **[76]** 응답에 `Set-Cookie` 헤더로 실어 보냅니다.
+
+**`ApiV1MemberController.java`**
+
+```java
+ 15  import org.springframework.web.bind.annotation.DeleteMapping;
+...
+100      @DeleteMapping("/logout")
+101      public RsData<Void> logout() {
+102          rq.deleteCookie("apiKey");
+103
+104          return new RsData<>(
+105                  "200-1",
+106                  "로그아웃 되었습니다."
+107          );
+108      }
+```
+
+- **[15]** `@DeleteMapping` import입니다. 한 줄이 생겨 아래 줄 번호가 1씩 밀렸습니다.
+- **[100]** `DELETE /api/v1/members/logout` 요청을 받습니다(클래스의 `@RequestMapping("/api/v1/members")` + `/logout`).
+- **[101]** 돌려줄 데이터가 없으므로 `RsData<Void>`입니다. 응답의 `data`는 `null`입니다.
+- **[102]** `apiKey` 쿠키를 지우라는 응답 헤더를 붙입니다. `rq.getActor()`를 부르지 않으므로 **로그인하지 않은 상태에서 불러도 200**입니다. 지울 쿠키가 없으면 브라우저는 그냥 아무것도 하지 않습니다.
+- **[104~107]** 데이터 없는 `RsData(resultCode, msg)` 생성자로 `200-1`, `로그아웃 되었습니다.`를 돌려줍니다.
+- DB를 건드리지 않으므로 `@Transactional`은 붙이지 않았습니다.
+
+**`ApiV1MemberControllerTest.java`**
+
+전:
+
+```java
+19  import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+20  import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+```
+
+후:
+
+```java
+ 19  import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+...
+162      @Test
+163      @DisplayName("로그아웃")
+164      void t5() throws Exception {
+165          ResultActions resultActions = mvc
+166                  .perform(
+167                          delete("/api/v1/members/logout")
+168                  )
+169                  .andDo(print());
+170
+171          resultActions
+172                  .andExpect(handler().handlerType(ApiV1MemberController.class))
+173                  .andExpect(handler().methodName("logout"))
+174                  .andExpect(status().isOk())
+175                  .andExpect(jsonPath("$.resultCode").value("200-1"))
+176                  .andExpect(jsonPath("$.msg").value("로그아웃 되었습니다."))
+177                  .andExpect(result -> {
+178                      Cookie apiKeyCookie = result.getResponse().getCookie("apiKey");
+179                      assertThat(apiKeyCookie.getValue()).isEmpty();
+180                      assertThat(apiKeyCookie.getMaxAge()).isEqualTo(0);
+181                      assertThat(apiKeyCookie.getPath()).isEqualTo("/");
+182                      assertThat(apiKeyCookie.isHttpOnly()).isTrue();
+183                  });
+184      }
+```
+
+- **[19]** `get`, `post`에 이어 `delete`도 필요해져서 `MockMvcRequestBuilders.*`로 한 번에 가져옵니다. 두 줄이 한 줄이 되어 아래 줄 번호가 1씩 당겨졌습니다.
+- **[164]** 회원 테스트의 다섯 번째라 `t5`입니다. (참고 코드는 `t6`)
+- **[167]** 로그인하지 않고 `DELETE` 요청만 보냅니다. 로그아웃은 인증 없이도 되어야 하기 때문입니다.
+- **[172~173]** `ApiV1MemberController.logout`이 요청을 처리했는지 봅니다.
+- **[174~176]** 200, `200-1`, `로그아웃 되었습니다.`
+- **[178]** 응답에 담긴 `apiKey` 쿠키(= `Set-Cookie`)를 꺼냅니다.
+- **[179]** 값이 빈 문자열입니다.
+- **[180]** `maxAge`가 0, 즉 바로 만료입니다.
+- **[181~182]** `Path=/`, `HttpOnly`가 로그인 쿠키와 같습니다. 이 둘이 같아야 브라우저가 원래 쿠키를 지웁니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (25개). 컨트롤러를 고치기 전에 테스트만 먼저 돌려 보면 `로그아웃`이 [172]에서 `Handler type expected: … but was: ResourceHttpRequestHandler`로 실패했습니다. `/api/v1/members/logout`을 처리할 메서드가 없어서 정적 파일 처리기로 넘어갔기 때문입니다.
+
+**직접 확인** (`bootRun` 후, 브라우저 하나에서 Swagger로 차례대로 실행하고 각 단계 뒤 브라우저 쿠키를 출력)
+
+```
+login  200  [('apiKey', 'user1', HttpOnly)]
+me     200  [('apiKey', 'user1', HttpOnly)]
+logout 200  []                                  ← 쿠키가 지워짐
+me     401  []                                  ← 401-1 로그인 후 이용해주세요.
+```
+
+로그아웃 응답의 실제 헤더는 다음과 같습니다.
+
+```
+Set-Cookie: apiKey=; Expires=Thu, 01 Jan 1970 00:00:10 GMT; Path=/; HttpOnly
+```
+
+- `setMaxAge(0)`을 했는데 헤더에는 `Max-Age=0` 대신 **과거 날짜의 `Expires`**(1970년)가 나갔습니다. 우리 톰캣 버전은 이렇게 씁니다. 강의 화면의 `Max-Age=0`과 표현은 다르지만 "이미 만료된 쿠키"라는 뜻은 같아서 브라우저가 지웁니다.
+
+**결과 화면**: Swagger UI에서 `user1`로 로그인 → 내 정보(200) → 로그아웃 → 내 정보 순으로 실행했습니다. 브라우저는 보안상 `Set-Cookie` 응답 헤더를 자바스크립트(Swagger)에 보여 주지 않아서, 화면에는 본문만 나옵니다. 이전에는 없던 API라 전 화면은 없습니다.
+
+로그아웃:
+
+![004 로그아웃](docs/images/004-logout.png)
+
+로그아웃 뒤 내 정보 (쿠키가 없어서 `401-1`):
+
+![004 로그아웃 뒤 내 정보](docs/images/004-me-after-logout.png)
