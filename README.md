@@ -536,3 +536,105 @@ Swagger UI도 브라우저에서 도는 웹 페이지입니다. 그래서 Swagge
 그다음 `GET /api/v1/members/me`를 실행하면 200입니다. 이번에는 스크립트가 아니라 **Swagger가 직접** 헤더를 붙여서, Curl에 `-H 'Authorization: Bearer user1'`이 보입니다.
 
 ![005 내 정보](docs/images/005-me.png)
+
+## 커밋 006: `setCookie`가 빈 값이면 쿠키 삭제, `deleteCookie`는 `setCookie` 재사용 (58~59강)
+
+**변경 파일**
+
+| 파일 | 무엇이 바뀌었나 |
+|---|---|
+| `src/main/java/com/back/global/rq/Rq.java` | `setCookie`가 `null`·빈 값을 받으면 `Max-Age=0`(삭제)으로 보냄. `deleteCookie`의 중복 6줄을 `setCookie(name, null)` 한 줄로 바꿈 |
+
+**동작은 그대로인 리팩토링**입니다.
+
+### 58강 메모: 글쓰기에서 인증이 처리되는 흐름 (코드 커밋 없음)
+
+`POST /api/v1/posts`가 들어오면 `ApiV1PostController.write()`가 `rq.getActor()`를 부릅니다. `Rq`는 `Authorization` 헤더 → 없으면 `apiKey` 쿠키 순서로 키를 찾고(51~52강), 키가 없으면 `401-1`, 형식이 틀리면 `401-2`, 맞는 회원이 없으면 `401-3`을 던집니다. 회원을 찾으면 그 회원이 글쓴이가 됩니다. Swagger에서는 로그인 쿠키(56강)나 `Authorize`에 넣은 값(57강) 중 하나로 이 흐름을 통과합니다.
+
+### 왜 이렇게 바꾸나
+
+004의 `deleteCookie`는 `setCookie`와 거의 같은 코드(이름·`Path`·`HttpOnly`·`addCookie`)를 한 번 더 쓰고 `setMaxAge(0)`만 더했습니다. 두 메서드가 따로 있으면 나중에 `setCookie`에 옵션(예: `Secure`, `SameSite`)을 추가할 때 `deleteCookie`를 깜빡하기 쉽습니다. **삭제 쿠키는 만들 때와 속성이 같아야 원래 쿠키를 지울 수 있으므로**(004) 두 곳이 어긋나면 로그아웃이 안 됩니다.
+
+그래서 쿠키 만드는 코드를 `setCookie` 하나로 모으고, "값이 비었으면 삭제"라는 규칙을 그 안에 넣습니다. `deleteCookie`는 그 규칙을 이용해 `setCookie(name, null)`만 부릅니다.
+
+**쿠키의 만료 기간** (59강)
+
+| 종류 | 설정 | 언제 사라지나 | 예 |
+|---|---|---|---|
+| 세션 쿠키 | `Max-Age`·`Expires` 없음 (`setMaxAge`를 안 부름, 기본값 `-1`) | 브라우저 창을 모두 닫을 때 | 지금의 `apiKey` 로그인 쿠키 |
+| 영구 쿠키 | `Max-Age`(초)나 `Expires`(날짜) 지정 | 지정한 시간이 지날 때. 브라우저를 껐다 켜도 남음 | 자동 로그인, 장바구니 |
+| (삭제) | `Max-Age=0` 또는 지난 날짜 | 받는 즉시 | 로그아웃 |
+
+### 코드 상세 설명
+
+> 줄 번호는 006 커밋 시점의 파일 기준입니다.
+
+전 (005):
+
+```java
+62      public void setCookie(String name, String value) {
+63          Cookie cookie = new Cookie(name, value);
+64          cookie.setPath("/");
+65          cookie.setHttpOnly(true);
+66
+67          resp.addCookie(cookie);
+68      }
+69
+70      public void deleteCookie(String name) {
+71          Cookie cookie = new Cookie(name, "");
+72          cookie.setPath("/");
+73          cookie.setHttpOnly(true);
+74          cookie.setMaxAge(0);
+75
+76          resp.addCookie(cookie);
+77      }
+```
+
+후 (006):
+
+```java
+62      public void setCookie(String name, String value) {
+63          if (value == null) value = "";
+64
+65          Cookie cookie = new Cookie(name, value);
+66          cookie.setPath("/");
+67          cookie.setHttpOnly(true);
+68
+69          // 값이 없다면 해당 쿠키변수를 삭제하라는 뜻
+70          if (value.isBlank()) {
+71              cookie.setMaxAge(0);
+72          }
+73
+74          resp.addCookie(cookie);
+75      }
+76
+77      public void deleteCookie(String name) {
+78          setCookie(name, null);
+79      }
+```
+
+**`setCookie`**
+
+- **[63]** **새 줄.** `null`이 들어오면 빈 문자열로 바꿉니다. 아래 [70]에서 `value.isBlank()`를 부를 때 `NullPointerException`이 나지 않게 하고, 쿠키 값으로 `null`이 들어가지 않게 합니다.
+- **[65~67]** 쿠키를 만들고 `Path=/`, `HttpOnly`를 설정합니다(전의 [63~65]와 같음).
+- **[69]** 참고 코드의 주석을 그대로 두었습니다. "빈 값 = 삭제"는 코드만 봐서는 바로 알기 어려운 규칙이기 때문입니다.
+- **[70~72]** **새 줄.** 값이 비었거나 공백뿐이면 `setMaxAge(0)`으로 삭제 쿠키로 만듭니다. 값이 있으면 아무것도 하지 않으므로 전처럼 세션 쿠키입니다.
+- **[74]** 응답에 싣습니다(전의 [67]).
+
+**`deleteCookie`**
+
+- **[71~76] 삭제 → [78] 한 줄**: 쿠키를 직접 만들던 6줄이 사라지고 `setCookie(name, null)`이 됩니다. [63]에서 `""`가 되고, [70]에서 삭제 쿠키가 되므로 결과는 전과 같습니다. 값 `""`, `Path=/`, `HttpOnly`, `Max-Age=0`.
+- `deleteCookie`라는 이름은 남겨 둡니다. 부르는 쪽(`logout()`)에서 `rq.setCookie("apiKey", null)`보다 `rq.deleteCookie("apiKey")`가 뜻이 잘 드러나기 때문입니다.
+
+**테스트 결과**: `./gradlew test` 전체 통과 (25개). 로그인 쿠키(`t2`의 `Path=/`, `HttpOnly`)와 로그아웃 쿠키(`t5`의 빈 값, `maxAge` 0, `Path=/`, `HttpOnly`) 검사가 그대로 통과하므로 동작이 바뀌지 않았음을 확인했습니다.
+
+앱을 띄워 실제 응답 헤더도 비교했습니다. 004와 같습니다.
+
+```
+login  200  Set-Cookie: apiKey=user1; Path=/; HttpOnly
+logout 200  Set-Cookie: apiKey=; Expires=Thu, 01 Jan 1970 00:00:10 GMT; Path=/; HttpOnly
+```
+
+**결과 화면**: 동작이 그대로이므로 **커밋 변경점**을 캡처했습니다.
+
+![006 변경점](docs/images/006-diff.png)
